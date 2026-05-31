@@ -1,0 +1,21 @@
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime/build output
+build/
+dist/
+logs/
+*.log
+
+# Local virtual environments
+.venv/
+venv/
+
+# Local secrets/config
+.env
+.env.*
+
+# Git internals should never be bundled by the app zipper
+.git/
