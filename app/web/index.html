@@ -487,7 +487,7 @@
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 7h18M5 7v12a2 2 0 002 2h10a2 2 0 002-2V7M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M9 12h6"></path>
           </svg>
         </div>
-        <span class="tab-label">Warehouse</span>
+        <span class="tab-label">Projects</span>
       </button>
 
       <!-- MCP Hub Tab -->
@@ -1598,5 +1598,350 @@
     tabButtons.forEach(button => button.addEventListener('click', () => selectTab(button.getAttribute('data-tab'))));
 
     </script>
+
+
+  <script>
+  (function installProjectsStaticPatch() {
+    const style = document.createElement('style');
+    style.textContent = `
+      .selected-project-hero { border: 1px solid var(--accent-light); background: linear-gradient(180deg,#f7fbff,#fff); border-radius: 10px; padding: 18px; display: grid; gap: 8px; }
+      .selected-project-title { font-size: 22px; font-weight: 700; letter-spacing: -.2px; }
+      .project-meta-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 10px; }
+      .project-meta-item { border: 1px solid var(--border-color); border-radius: 8px; padding: 10px; background: #fff; min-width: 0; }
+      .project-meta-label { font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .45px; margin-bottom: 4px; }
+      .project-meta-value { font-family: Consolas,"Cascadia Mono",monospace; font-size: 12px; overflow-wrap: anywhere; }
+      .preset-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(360px,1fr)); gap: 16px; align-items: stretch; }
+      .preset-card { display: flex; flex-direction: column; min-height: 46vh; }
+      .preset-command { min-height: 54px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .preset-output { flex: 1 1 auto; min-height: 260px; max-height: none; }
+      .inline-warning { border-left: 3px solid #d97706; background: #fff7ed; padding: 10px 12px; border-radius: 8px; color: #7c2d12; white-space: pre-wrap; }
+    `;
+    document.head.appendChild(style);
+
+    const warehouseLabel = document.querySelector('[data-tab="warehouse"] .tab-label');
+    if (warehouseLabel) warehouseLabel.textContent = 'Projects';
+
+    if (!document.querySelector('[data-tab="py-controller"]')) {
+      const projectsButton = document.querySelector('[data-tab="warehouse"]');
+      const button = document.createElement('button');
+      button.className = 'tab-btn';
+      button.setAttribute('data-tab', 'py-controller');
+      button.innerHTML = `<div class="icon-container"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path></svg></div><span class="tab-label">py-controller</span>`;
+      button.addEventListener('click', () => selectTab('py-controller'));
+      if (projectsButton && projectsButton.parentNode) projectsButton.parentNode.insertBefore(button, projectsButton.nextSibling);
+    }
+
+    navigationData.warehouse = {
+      title: 'Projects',
+      submenus: [
+        { id: 'project-github', name: 'GitHub' },
+        { id: 'project-zip', name: 'Zip' },
+        { id: 'project-repomix', name: 'Repomix' },
+        { id: 'project-settings', name: 'Settings' }
+      ],
+      defaultContent: { title: 'Projects', body: '' }
+    };
+    navigationData.scripts = {
+      title: 'Run Scripts',
+      submenus: [
+        { id: 'script-presets', name: 'Presets' },
+        { id: 'script-runner', name: 'Clipboard Runner' },
+        { id: 'script-history', name: 'Run History' }
+      ],
+      defaultContent: { title: 'Presets', body: '' }
+    };
+    navigationData['py-controller'] = {
+      title: 'py-controller',
+      submenus: [ { id: 'py-controller-control', name: 'Hotkeys' } ],
+      defaultContent: { title: 'py-controller', body: '' }
+    };
+
+    function projectOptions(projects, selectedPath = '') {
+      return (projects || []).map(p => `<option value="${escapeHtml(p.path)}" data-name="${escapeHtml(p.name)}"${p.path === selectedPath ? ' selected' : ''}>${escapeHtml(p.name)} · ${escapeHtml(p.lastChanged || 'unknown')}</option>`).join('') || '<option value="">No projects found</option>';
+    }
+
+    function resultText(result) {
+      if (!result) return 'No result.';
+      return [
+        result.command ? `Command: ${result.command}` : '',
+        result.exitCode !== undefined ? `Exit: ${result.exitCode}` : '',
+        result.warning ? `# warning\n${result.warning}` : '',
+        result.stdout || '',
+        result.stderr ? `# stderr\n${result.stderr}` : '',
+        result.error ? `# error\n${result.error}` : ''
+      ].filter(Boolean).join('\n\n') || JSON.stringify(result, null, 2);
+    }
+
+    function projectHero(info) {
+      info = info || {};
+      return `<div class="selected-project-hero">
+        <div class="project-meta-label">Current selected project</div>
+        <div class="selected-project-title">${escapeHtml(info.projectName || 'No project selected')}</div>
+        <div class="project-meta-grid">
+          <div class="project-meta-item"><div class="project-meta-label">Path</div><div class="project-meta-value">${escapeHtml(info.projectPath || '')}</div></div>
+          <div class="project-meta-item"><div class="project-meta-label">Branch</div><div class="project-meta-value">${escapeHtml(info.branch || 'not a git repo')}</div></div>
+          <div class="project-meta-item"><div class="project-meta-label">Origin remote</div><div class="project-meta-value">${escapeHtml(info.remoteOrigin || 'No origin remote configured')}</div></div>
+        </div>
+        ${Array.isArray(info.largeFolders) && info.largeFolders.length ? `<div class="inline-warning">Large folders over 10 MB:\n${info.largeFolders.map(x => `- ${x.name}: ${x.sizeMB} MB`).join('\n')}</div>` : ''}
+      </div>`;
+    }
+
+    async function loadProjectInfo(path) {
+      try { return await callBackend('run_warehouse_action', { action: 'project_info', projectDir: path }); }
+      catch (error) { return { ok: false, error: error.message, projectPath: path || '' }; }
+    }
+
+    window.refreshSelectedProjectInfo = async function refreshSelectedProjectInfo() {
+      const select = document.getElementById('projectSelect');
+      const pathInput = document.getElementById('projectPath');
+      const repoName = document.getElementById('projectNewRepoName');
+      if (select && pathInput && select.value) pathInput.value = select.value;
+      const selected = select && select.options ? select.options[select.selectedIndex] : null;
+      if (repoName && selected) repoName.value = selected.dataset.name || '';
+      const info = await loadProjectInfo(pathInput?.value || select?.value || '');
+      const hero = document.getElementById('projectHero');
+      const remoteInfo = document.getElementById('projectRemoteInfo');
+      if (hero) hero.innerHTML = projectHero(info);
+      if (remoteInfo) remoteInfo.textContent = info.remoteOrigin ? `Configured origin: ${info.remoteOrigin}` : 'No origin remote configured yet.';
+    };
+
+    window.renderProjectsGitHub = async function renderProjectsGitHub() {
+      breadcrumbTrail.textContent = 'Projects / GitHub';
+      contentTitle.textContent = 'Projects';
+      contentBody.innerHTML = '<div class="placeholder-card"><p>Loading project tools...</p></div>';
+      let state;
+      try { state = await getWarehouseState(true); } catch (error) { return renderWarehouseError(error); }
+      const projects = state.projects || [];
+      const firstProject = projects[0] || {};
+      contentBody.innerHTML = `<div class="runner-stack">
+        <div id="projectHero">${projectHero({ projectName: firstProject.name, projectPath: firstProject.path })}</div>
+        <div class="warehouse-grid">
+          <div class="placeholder-card runner-stack">
+            <h4>GitHub for selected project</h4>
+            <p>Push stages all changes, checks folders over 10 MB, asks for approval when needed, commits if there are staged changes, then pushes.</p>
+            <label><span class="field-label">Project</span><select id="projectSelect" class="win-input" onchange="refreshSelectedProjectInfo()">${projectOptions(projects)}</select></label>
+            <label><span class="field-label">Project path</span><input id="projectPath" class="win-input" value="${escapeHtml(firstProject.path || state.defaultProjectDir)}" onblur="refreshSelectedProjectInfo()"></label>
+            <div id="projectRemoteInfo" class="status-pill">Checking origin remote...</div>
+            <label><span class="field-label">Remote / repo</span><input id="projectRemoteInput" class="win-input" placeholder="Areo-RGB/repo-name, repo-name, or https://github.com/owner/repo.git"></label>
+            <div class="form-row">
+              <label style="flex:1 1 260px"><span class="field-label">New remote repo name</span><input id="projectNewRepoName" class="win-input" value="${escapeHtml(firstProject.name || '')}"></label>
+              <label style="width:150px"><span class="field-label">Visibility</span><select id="projectNewRepoVisibility" class="win-input"><option value="private">Private</option><option value="public">Public</option><option value="internal">Internal</option></select></label>
+            </div>
+            <label><span class="field-label">Commit message used by Push when changes exist</span><input id="projectCommitMessage" class="win-input" value="Update project files"></label>
+            <div class="warehouse-actions">
+              <button class="win-btn btn-secondary" onclick="runProjectGitAction('git_status')">Status</button>
+              <button class="win-btn" onclick="runProjectGitAction('git_connect_remote')">Connect Remote</button>
+              <button class="win-btn" onclick="runProjectGitAction('git_create_remote_repo')">Create Remote Repo</button>
+              <button class="win-btn btn-secondary" onclick="runProjectGitAction('git_fetch')">Fetch</button>
+              <button class="win-btn" onclick="runProjectGitAction('git_push')">Stage + Push</button>
+              <button class="win-btn btn-secondary" onclick="runSelectedProjectRepomix()">Repomix Selected</button>
+              <span id="projectGitStatus" class="status-pill">Ready.</span>
+            </div>
+          </div>
+          <div class="placeholder-card runner-stack"><h4>Output</h4><pre id="projectOutput" class="runner-output warehouse-output">No output yet.</pre></div>
+        </div>
+      </div>`;
+      await refreshSelectedProjectInfo();
+    };
+
+    window.runProjectGitAction = async function runProjectGitAction(action, approveLargeFolders = false) {
+      const status = document.getElementById('projectGitStatus');
+      const out = document.getElementById('projectOutput');
+      const projectDir = document.getElementById('projectPath')?.value || document.getElementById('projectSelect')?.value || '';
+      const payload = {
+        action,
+        projectDir,
+        remote: document.getElementById('projectRemoteInput')?.value || '',
+        repoName: document.getElementById('projectNewRepoName')?.value || '',
+        visibility: document.getElementById('projectNewRepoVisibility')?.value || 'private',
+        commitMessage: document.getElementById('projectCommitMessage')?.value || 'Update project files',
+        approveLargeFolders
+      };
+      if (status) status.textContent = 'Running...';
+      try {
+        let result = await callBackend('run_warehouse_action', payload);
+        if (result.requiresApproval) {
+          if (out) out.textContent = resultText(result);
+          if (!confirm(result.warning || 'Large folders over 10 MB found. Continue push?')) { if (status) status.textContent = 'Push cancelled.'; return; }
+          result = await callBackend('run_warehouse_action', { ...payload, approveLargeFolders: true });
+        }
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Action failed');
+        if (status) status.textContent = 'Done.';
+        await refreshSelectedProjectInfo();
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    window.renderProjectsZip = async function renderProjectsZip() {
+      breadcrumbTrail.textContent = 'Projects / Zip';
+      contentTitle.textContent = 'Zip selected project';
+      let state;
+      try { state = await getWarehouseState(true); } catch (error) { return renderWarehouseError(error); }
+      contentBody.innerHTML = `<div class="warehouse-grid">
+        <div class="placeholder-card runner-stack">
+          <h4>7-Zip project archive</h4>
+          <p>Creates a zip via 7z CLI, store mode by default, with filters extracted from the selected project's .gitignore.</p>
+          <label><span class="field-label">Project</span><select id="zipProjectSelect" class="win-input">${projectOptions(state.projects || [])}</select></label>
+          <div class="path-text">Zip output: ${escapeHtml(state.zipDir)}</div>
+          <label class="form-row"><input id="zipIgnoreGitignore" type="checkbox" checked> <span>Ignore files from selected project .gitignore</span></label>
+          <label class="form-row"><input id="zipStoreOnly" type="checkbox" checked> <span>No compression / store mode (-mx=0)</span></label>
+          <div class="warehouse-actions"><button class="win-btn" onclick="zipSelectedProjectOnly()">Zip Selected Project</button><span id="zipProjectStatus" class="status-pill">Ready.</span></div>
+        </div>
+        <div class="placeholder-card runner-stack"><h4>Output</h4><pre id="zipProjectOutput" class="runner-output warehouse-output">No output yet.</pre></div>
+      </div>`;
+    };
+
+    window.zipSelectedProjectOnly = async function zipSelectedProjectOnly() {
+      const select = document.getElementById('zipProjectSelect');
+      const status = document.getElementById('zipProjectStatus');
+      const out = document.getElementById('zipProjectOutput');
+      if (status) status.textContent = 'Zipping...';
+      try {
+        const result = await callBackend('run_warehouse_action', {
+          action: 'zip_selected', projectDir: select?.value || '', projects: [{ path: select?.value || '' }],
+          ignoreGitignore: document.getElementById('zipIgnoreGitignore')?.checked !== false,
+          storeOnly: document.getElementById('zipStoreOnly')?.checked !== false
+        });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Zip failed');
+        if (status) status.textContent = 'Zipped.';
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    window.renderProjectsRepomix = async function renderProjectsRepomix() {
+      breadcrumbTrail.textContent = 'Projects / Repomix';
+      contentTitle.textContent = 'Repomix selected project';
+      let state;
+      try { state = await getWarehouseState(true); } catch (error) { return renderWarehouseError(error); }
+      contentBody.innerHTML = `<div class="warehouse-grid">
+        <div class="placeholder-card runner-stack">
+          <h4>Repomix</h4><p>Run Repomix on the selected project.</p>
+          <label><span class="field-label">Project</span><select id="repomixProjectSelect" class="win-input">${projectOptions(state.projects || [])}</select></label>
+          <label class="form-row"><input id="repomixSubfolders" type="checkbox"> <span>Run each level-1 subfolder separately</span></label>
+          <div class="path-text">Config: ${escapeHtml(state.configPath)}</div>
+          <div class="path-text">Output: ${escapeHtml(state.outputDir)}</div>
+          <div class="warehouse-actions"><button class="win-btn" onclick="runSelectedProjectRepomix('repomixProjectSelect','repomixSubfolders','repomixOutput','repomixStatus')">Run Repomix</button><span id="repomixStatus" class="status-pill">Ready.</span></div>
+        </div>
+        <div class="placeholder-card runner-stack"><h4>Output</h4><pre id="repomixOutput" class="runner-output warehouse-output">No output yet.</pre></div>
+      </div>`;
+    };
+
+    window.runSelectedProjectRepomix = async function runSelectedProjectRepomix(selectId = 'projectSelect', subfoldersId = '', outputId = 'projectOutput', statusId = 'projectGitStatus') {
+      const status = document.getElementById(statusId);
+      const out = document.getElementById(outputId);
+      const projectDir = document.getElementById(selectId)?.value || document.getElementById('projectPath')?.value || '';
+      if (status) status.textContent = 'Running Repomix...';
+      try {
+        const result = await callBackend('run_warehouse_action', { action: 'repomix', targetDir: projectDir, subfolders: !!document.getElementById(subfoldersId)?.checked });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Repomix failed');
+        if (status) status.textContent = 'Done.';
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    window.renderProjectsSettings = async function renderProjectsSettings() {
+      breadcrumbTrail.textContent = 'Projects / Settings';
+      contentTitle.textContent = 'Project settings';
+      let state;
+      try { state = await getWarehouseState(true); } catch (error) { return renderWarehouseError(error); }
+      const rows = Object.entries(state.scriptAvailability || {}).map(([key, value]) => `<tr><td>${escapeHtml(key)}</td><td>${value ? 'Available' : 'Missing'}</td></tr>`).join('');
+      contentBody.innerHTML = `<div class="runner-stack">
+        <div class="placeholder-card"><h4>Paths</h4><table class="win-table"><tbody><tr><td>Default project dir</td><td class="path-text">${escapeHtml(state.defaultProjectDir)}</td></tr><tr><td>Management dir</td><td class="path-text">${escapeHtml(state.managementDir)}</td></tr><tr><td>Scripts dir</td><td class="path-text">${escapeHtml(state.scriptsDir)}</td></tr><tr><td>Repo outputs</td><td class="path-text">${escapeHtml(state.outputDir)}</td></tr><tr><td>Zip dir</td><td class="path-text">${escapeHtml(state.zipDir)}</td></tr></tbody></table></div>
+        <div class="placeholder-card"><h4>Tool availability</h4><table class="win-table"><thead><tr><th>Feature</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="placeholder-card runner-stack"><h4>GitHub repositories</h4><p>Refresh repos moved here from the GitHub page.</p><div class="warehouse-actions"><button class="win-btn" onclick="loadProjectRepos()">Refresh Repos</button><span id="projectReposStatus" class="status-pill">Ready.</span></div><table class="win-table"><thead><tr><th>Repository</th><th>Visibility</th><th>Last change</th><th>Action</th></tr></thead><tbody id="projectRepoRows"><tr><td colspan="4">Click Refresh Repos.</td></tr></tbody></table><pre id="projectSettingsOutput" class="runner-output warehouse-output">No output yet.</pre></div>
+      </div>`;
+    };
+
+    window.loadProjectRepos = async function loadProjectRepos() {
+      const status = document.getElementById('projectReposStatus');
+      const out = document.getElementById('projectSettingsOutput');
+      const rows = document.getElementById('projectRepoRows');
+      if (status) status.textContent = 'Loading...';
+      try {
+        const result = await callBackend('run_warehouse_action', { action: 'repo_visibility_list' });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Repository list failed');
+        if (rows) rows.innerHTML = (result.repos || []).map(repo => `<tr><td>${escapeHtml(repo.name)}</td><td>${escapeHtml(repo.visibility)}</td><td>${escapeHtml(repo.lastChanged || 'unknown')}</td><td><button class="win-btn btn-sm btn-secondary" onclick="toggleProjectRepo('${escapeJs(repo.name)}')">Toggle</button></td></tr>`).join('') || '<tr><td colspan="4">No repositories returned.</td></tr>';
+        if (status) status.textContent = `${(result.repos || []).length} repos loaded.`;
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    window.toggleProjectRepo = async function toggleProjectRepo(repo) {
+      const status = document.getElementById('projectReposStatus');
+      const out = document.getElementById('projectSettingsOutput');
+      if (status) status.textContent = `Toggling ${repo}...`;
+      try {
+        const result = await callBackend('run_warehouse_action', { action: 'repo_visibility_toggle', repo });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Toggle failed');
+        if (status) status.textContent = `Toggled ${repo}.`;
+        await loadProjectRepos();
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    window.renderScriptPresets = async function renderScriptPresets() {
+      breadcrumbTrail.textContent = 'Run Scripts / Presets';
+      contentTitle.textContent = 'Script presets';
+      contentBody.innerHTML = '<div class="placeholder-card"><p>Loading script presets...</p></div>';
+      try {
+        const state = await callBackend('get_script_presets');
+        const presets = state.presets || [];
+        contentBody.innerHTML = `<div class="preset-grid">${presets.map(preset => {
+          const command = Array.isArray(preset.command) ? preset.command.join(' ') : String(preset.command || '');
+          return `<div class="placeholder-card preset-card"><h4>${escapeHtml(preset.name)}</h4><div class="path-text">cwd: ${escapeHtml(preset.cwd || '')}</div><pre class="preset-command path-text">${escapeHtml(command)}</pre><div class="warehouse-actions"><button class="win-btn" onclick="runScriptPreset('${escapeJs(preset.id)}')">Run</button><span id="presetStatus-${escapeHtml(preset.id)}" class="status-pill">Ready.</span></div><pre id="presetOutput-${escapeHtml(preset.id)}" class="runner-output preset-output">No output yet.</pre></div>`;
+        }).join('')}</div>`;
+      } catch (error) { contentBody.innerHTML = `<div class="placeholder-card"><h4>Preset backend unavailable</h4><p>${escapeHtml(error.message)}</p></div>`; }
+    };
+
+    window.runScriptPreset = async function runScriptPreset(id) {
+      const status = document.getElementById(`presetStatus-${id}`);
+      const out = document.getElementById(`presetOutput-${id}`);
+      if (status) status.textContent = 'Running...';
+      try {
+        const result = await callBackend('run_script_preset', { id });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'Preset failed');
+        if (status) status.textContent = 'Done.';
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; if (out && !out.textContent.trim()) out.textContent = String(error.stack || error.message || error); }
+    };
+
+    window.renderPyControllerControl = async function renderPyControllerControl() {
+      breadcrumbTrail.textContent = 'py-controller / Hotkeys';
+      contentTitle.textContent = 'py-controller';
+      contentBody.innerHTML = `<div class="warehouse-grid">
+        <div class="placeholder-card runner-stack">
+          <h4>Hotkey controller</h4><p>Run py-controller hotkeys scripts from the combined app.</p>
+          <div class="path-text">Root: C:\\Users\\paul\\Documents\\.projects\\py-combined_a\\py-controller</div>
+          <div class="warehouse-actions"><button class="win-btn" onclick="runPyControllerScript('start_hotkeys')">Start hotkeys</button><button class="win-btn btn-secondary" onclick="runPyControllerScript('build_run_hotkeys_exe')">Build + run hotkeys exe</button><span id="pyControllerStatus" class="status-pill">Ready.</span></div>
+        </div>
+        <div class="placeholder-card runner-stack"><h4>Output</h4><pre id="pyControllerOutput" class="runner-output warehouse-output">No output yet.</pre></div>
+      </div>`;
+    };
+
+    window.runPyControllerScript = async function runPyControllerScript(action) {
+      const status = document.getElementById('pyControllerStatus');
+      const out = document.getElementById('pyControllerOutput');
+      if (status) status.textContent = 'Running...';
+      try {
+        const result = await callBackend('run_py_controller_script', { action });
+        if (out) out.textContent = resultText(result);
+        if (!result.ok) throw new Error(result.error || result.stderr || 'py-controller script failed');
+        if (status) status.textContent = 'Done.';
+      } catch (error) { if (status) status.textContent = `Error: ${error.message}`; }
+    };
+
+    const originalRouteSubmenu = routeSubmenu;
+    routeSubmenu = function patchedRouteSubmenu(submenu, parentTitle) {
+      if (submenu && submenu.id === 'project-github') return renderProjectsGitHub();
+      if (submenu && submenu.id === 'project-zip') return renderProjectsZip();
+      if (submenu && submenu.id === 'project-repomix') return renderProjectsRepomix();
+      if (submenu && submenu.id === 'project-settings') return renderProjectsSettings();
+      if (submenu && submenu.id === 'script-presets') return renderScriptPresets();
+      if (submenu && submenu.id === 'py-controller-control') return renderPyControllerControl();
+      return originalRouteSubmenu(submenu, parentTitle);
+    };
+  })();
+  </script>
+
 </body>
 </html>

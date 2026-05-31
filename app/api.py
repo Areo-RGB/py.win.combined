@@ -798,3 +798,299 @@ class BackendApi:
             "command": command,
             "alacrittyArgs": args,
         }
+
+# --- Projects UI backend patch: direct, static integration for packaged builds ---
+PROJECTS_ROOT = Path(r"C:\Users\paul\Documents\.projects")
+PROJECTS_MANAGEMENT_DIR = Path(r"C:\Users\paul\Documents\.project-managment")
+PROJECTS_ZIP_DIR = PROJECTS_MANAGEMENT_DIR / "zips"
+PROJECTS_REPOMIX_CONFIG = PROJECTS_MANAGEMENT_DIR / "repomix.config.json"
+PROJECTS_REPOMIX_OUTPUT = PROJECTS_MANAGEMENT_DIR / "repo-outputs"
+PROJECTS_LARGE_FOLDER_BYTES = 10 * 1024 * 1024
+PY_CONTROLLER_ROOT = Path(r"C:\Users\paul\Documents\.projects\py-combined_a\py-controller")
+PY_CONTROLLER_SCRIPTS = {
+    "start_hotkeys": PY_CONTROLLER_ROOT / "scripts" / "start_hotkeys.ps1",
+    "build_run_hotkeys_exe": PY_CONTROLLER_ROOT / "scripts" / "build_run_hotkeys_exe.ps1",
+}
+PY_CONTROLLER_LABELS = {
+    "start_hotkeys": "Start hotkeys",
+    "build_run_hotkeys_exe": "Build + run hotkeys exe",
+}
+
+
+def _projects_run(command: list[str] | str, cwd: Path | None = None, shell: bool = False) -> dict[str, Any]:
+    started = time.time()
+    completed = subprocess.run(
+        command,
+        cwd=str(cwd or PROJECTS_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=shell,
+    )
+    return {
+        "ok": completed.returncode == 0,
+        "exitCode": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "durationSeconds": round(time.time() - started, 3),
+        "command": command if isinstance(command, str) else " ".join(command),
+    }
+
+
+def _projects_powershell() -> str:
+    return shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh.exe") or shutil.which("pwsh") or "powershell.exe"
+
+
+def _projects_combined(parts: list[dict[str, Any]], label: str, **extra: Any) -> dict[str, Any]:
+    ok = all(bool(part.get("ok")) for part in parts)
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    for part in parts:
+        command_text = str(part.get("command") or "")
+        stdout = str(part.get("stdout") or "").rstrip()
+        stderr = str(part.get("stderr") or "").rstrip()
+        if command_text or stdout:
+            stdout_chunks.append(f"$ {command_text}\n{stdout}".rstrip())
+        if stderr:
+            stderr_chunks.append(f"$ {command_text}\n{stderr}".rstrip())
+    return {
+        "ok": ok,
+        "exitCode": 0 if ok else 1,
+        "stdout": f"# {label}\n" + "\n\n".join(stdout_chunks),
+        "stderr": "\n\n".join(stderr_chunks),
+        "command": label,
+        **extra,
+    }
+
+
+def _projects_folder_size(path: Path) -> int:
+    total = 0
+    for child in path.rglob("*"):
+        try:
+            if child.is_file():
+                total += child.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _projects_large_folders(project_dir: Path) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if not project_dir.exists() or not project_dir.is_dir():
+        return found
+    for child in project_dir.iterdir():
+        if not child.is_dir() or child.name in {".git", "__pycache__", ".venv"}:
+            continue
+        size = _projects_folder_size(child)
+        if size > PROJECTS_LARGE_FOLDER_BYTES:
+            found.append({"name": child.name, "path": str(child), "sizeBytes": size, "sizeMB": round(size / 1048576, 2)})
+    found.sort(key=lambda item: int(item["sizeBytes"]), reverse=True)
+    return found
+
+
+def _projects_info(project_dir: Path) -> dict[str, Any]:
+    git = shutil.which("git") or "git"
+    info: dict[str, Any] = {
+        "ok": True,
+        "projectName": project_dir.name,
+        "projectPath": str(project_dir),
+        "isGitRepo": False,
+        "branch": "",
+        "remoteOrigin": "",
+        "statusShort": "",
+        "largeFolders": [],
+    }
+    if not project_dir.exists() or not project_dir.is_dir():
+        return {**info, "ok": False, "error": f"Project folder not found: {project_dir}"}
+    probe = _projects_run([git, "rev-parse", "--is-inside-work-tree"], project_dir)
+    if not probe.get("ok"):
+        info["largeFolders"] = _projects_large_folders(project_dir)
+        return info
+    info["isGitRepo"] = True
+    branch = _projects_run([git, "branch", "--show-current"], project_dir)
+    remote = _projects_run([git, "remote", "get-url", "origin"], project_dir)
+    status = _projects_run([git, "status", "--short", "--branch"], project_dir)
+    info["branch"] = str(branch.get("stdout") or "").strip()
+    info["remoteOrigin"] = str(remote.get("stdout") or "").strip() if remote.get("ok") else ""
+    info["statusShort"] = str(status.get("stdout") or "").strip() if status.get("ok") else ""
+    info["largeFolders"] = _projects_large_folders(project_dir)
+    return info
+
+
+def _zip_project_with_7zip(source: Path, destination: Path, ignore_gitignore: bool = True, store_only: bool = True) -> dict[str, Any]:
+    """Zip source.name/source files using 7z CLI, store mode, and selected .gitignore filters."""
+    source = Path(source)
+    destination = Path(destination)
+    seven_zip = _resolve_7zip_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        destination.unlink()
+    excludes = _expand_7zip_exclude_patterns(source) if ignore_gitignore else ["-xr!.git", "-xr!.git\\*"]
+    command = [
+        seven_zip,
+        "a",
+        "-tzip",
+        "-mx=0" if store_only else "-mx=5",
+        "-r",
+        str(destination),
+        source.name,
+        *excludes,
+    ]
+    started = time.time()
+    completed = subprocess.run(
+        command,
+        cwd=str(source.parent),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+    )
+    return {
+        "ok": completed.returncode == 0,
+        "exitCode": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "durationSeconds": round(time.time() - started, 3),
+        "command": " ".join(command),
+        "excludeCount": len(excludes),
+        "excludeFilters": excludes,
+        "gitignorePath": str(source / ".gitignore"),
+        "ignoreGitignore": ignore_gitignore,
+        "storeOnly": store_only,
+    }
+
+
+def _projects_zip(paths: list[Path], ignore_gitignore: bool = True, store_only: bool = True) -> dict[str, Any]:
+    PROJECTS_ZIP_DIR.mkdir(parents=True, exist_ok=True)
+    logs: list[str] = []
+    ok = True
+    for source in paths:
+        if not source.exists() or not source.is_dir():
+            ok = False
+            logs.append(f"SKIP missing folder: {source}")
+            continue
+        destination = PROJECTS_ZIP_DIR / source.name / f"{source.name}.zip"
+        try:
+            result = _zip_project_with_7zip(source, destination, ignore_gitignore=ignore_gitignore, store_only=store_only)
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            logs.append(f"FAIL {source}: {type(exc).__name__}: {exc}")
+            continue
+        ok = ok and bool(result.get("ok"))
+        logs.append(f"{'OK' if result.get('ok') else 'FAIL'} {source} -> {destination} (filters: {result.get('excludeCount')}, store: {result.get('storeOnly')})")
+        logs.append(f"Command: {result.get('command')}")
+        stdout = str(result.get("stdout") or "").strip()
+        stderr = str(result.get("stderr") or "").strip()
+        if stdout:
+            logs.append(stdout[-4000:])
+        if stderr:
+            logs.append(stderr[-4000:])
+    return {"ok": ok, "stdout": "\n".join(logs), "zipDir": str(PROJECTS_ZIP_DIR)}
+
+
+_PROJECTS_ORIGINAL_RUN_WAREHOUSE_ACTION = BackendApi.run_warehouse_action
+
+
+def _projects_run_warehouse_action(self: BackendApi, payload: dict[str, Any]) -> dict[str, Any]:
+    payload = payload or {}
+    action = str(payload.get("action") or "").strip()
+    project_dir = Path(str(payload.get("projectDir") or payload.get("targetDir") or payload.get("baseDir") or PROJECTS_ROOT)).expanduser()
+
+    if action == "project_info":
+        return _projects_info(project_dir)
+
+    if action == "zip_selected":
+        selected = payload.get("projects") or []
+        if isinstance(selected, list) and selected:
+            paths = [Path(str(entry.get("path") if isinstance(entry, dict) else entry)).expanduser() for entry in selected]
+        else:
+            paths = [project_dir]
+        return _projects_zip(
+            paths,
+            ignore_gitignore=bool(payload.get("ignoreGitignore", True)),
+            store_only=bool(payload.get("storeOnly", True)),
+        )
+
+    if action == "git_push":
+        git = shutil.which("git") or "git"
+        if not project_dir.exists() or not project_dir.is_dir():
+            return {"ok": False, "error": f"Project folder not found: {project_dir}"}
+        remote_probe = _projects_run([git, "remote", "get-url", "origin"], project_dir)
+        if not remote_probe.get("ok"):
+            return {"ok": False, "error": "No origin remote configured. Connect or create a remote first.", "stderr": str(remote_probe.get("stderr") or "")}
+        large = _projects_large_folders(project_dir)
+        if large and not bool(payload.get("approveLargeFolders")):
+            lines = "\n".join(f"- {item['name']}: {item['sizeMB']} MB" for item in large[:25])
+            return {
+                "ok": False,
+                "requiresApproval": True,
+                "largeFolders": large,
+                "projectInfo": _projects_info(project_dir),
+                "warning": f"Large folders above 10 MB were found before push:\n{lines}\n\nApprove to stage all changes, commit if needed, and push anyway.",
+            }
+        parts: list[dict[str, Any]] = [_projects_run([git, "add", "-A"], project_dir)]
+        staged_probe = _projects_run([git, "diff", "--cached", "--quiet"], project_dir)
+        if int(staged_probe.get("exitCode") or 0) == 1:
+            message = str(payload.get("commitMessage") or f"Update project files {time.strftime('%Y-%m-%d %H:%M:%S')}").strip()
+            parts.append(_projects_run([git, "commit", "-m", message], project_dir))
+        branch_probe = _projects_run([git, "branch", "--show-current"], project_dir)
+        branch = str(branch_probe.get("stdout") or "").strip() or "main"
+        if not str(branch_probe.get("stdout") or "").strip():
+            parts.append(_projects_run([git, "branch", "-M", branch], project_dir))
+        upstream_probe = _projects_run([git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], project_dir)
+        parts.append(_projects_run([git, "push"], project_dir) if upstream_probe.get("ok") else _projects_run([git, "push", "-u", "origin", branch], project_dir))
+        return _projects_combined(parts, f"Stage all, commit if needed, and push {project_dir.name}", largeFolders=large, projectInfo=_projects_info(project_dir))
+
+    result = _PROJECTS_ORIGINAL_RUN_WAREHOUSE_ACTION(self, payload)
+    if isinstance(result, dict) and action in {"git_status", "git_connect_remote", "git_create_remote_repo", "git_fetch"}:
+        result["projectInfo"] = _projects_info(project_dir)
+    return result
+
+
+def _projects_script_presets() -> list[dict[str, Any]]:
+    ps = _projects_powershell()
+    presets: list[dict[str, Any]] = []
+    for name, path in (("Run combined app", PROJECT_ROOT / "run.ps1"), ("Build + run combined app", PROJECT_ROOT / "scripts" / "build_run.ps1"), ("Setup combined app", PROJECT_ROOT / "setup.ps1")):
+        if path.exists():
+            presets.append({"id": path.stem, "name": name, "cwd": str(path.parent if path.parent.name == "scripts" else PROJECT_ROOT), "command": [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]})
+    for action, path in PY_CONTROLLER_SCRIPTS.items():
+        presets.append({"id": f"py-controller-{action}", "name": PY_CONTROLLER_LABELS.get(action, action), "cwd": str(PY_CONTROLLER_ROOT), "command": [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]})
+    return presets
+
+
+def _projects_get_script_presets(self: BackendApi) -> dict[str, Any]:
+    return {"ok": True, "presets": _projects_script_presets()}
+
+
+def _projects_run_script_preset(self: BackendApi, payload: dict[str, Any]) -> dict[str, Any]:
+    preset_id = str((payload or {}).get("id") or "")
+    preset = next((item for item in _projects_script_presets() if item["id"] == preset_id), None)
+    if not preset:
+        return {"ok": False, "error": f"Unknown script preset: {preset_id}"}
+    result = _projects_run(list(preset["command"]), Path(str(preset["cwd"])))
+    result["preset"] = preset
+    return result
+
+
+def _projects_run_py_controller_script(self: BackendApi, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = payload or {}
+    action = str(payload.get("action") or "").strip()
+    script_path = PY_CONTROLLER_SCRIPTS.get(action)
+    if not script_path:
+        return {"ok": False, "error": f"Unknown py-controller action: {action or '<empty>'}", "actions": sorted(PY_CONTROLLER_SCRIPTS)}
+    result = _projects_run([_projects_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_path)], PY_CONTROLLER_ROOT if PY_CONTROLLER_ROOT.exists() else script_path.parent)
+    result["action"] = action
+    result["label"] = PY_CONTROLLER_LABELS.get(action, action)
+    result["scriptPath"] = str(script_path)
+    result["projectRoot"] = str(PY_CONTROLLER_ROOT)
+    return result
+
+
+BackendApi.run_warehouse_action = _projects_run_warehouse_action  # type: ignore[method-assign]
+BackendApi.get_script_presets = _projects_get_script_presets  # type: ignore[attr-defined]
+BackendApi.run_script_preset = _projects_run_script_preset  # type: ignore[attr-defined]
+BackendApi.run_py_controller_script = _projects_run_py_controller_script  # type: ignore[attr-defined]
+# --- end Projects UI backend patch ---
+
