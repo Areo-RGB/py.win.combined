@@ -9,7 +9,6 @@ import webview
 from app.api import BackendApi
 from app.core.config import CONFIG
 from app.core.paths import ICON_FILE, INDEX_HTML, ensure_runtime_dirs
-from app.projects_integration import install_py_controller_integration, patch_index_html
 
 
 APP_USER_MODEL_ID = "AreoRGB.WindowsWebViewBackendScaffold"
@@ -42,7 +41,6 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     ensure_runtime_dirs()
     set_windows_app_user_model_id()
-    install_py_controller_integration()
 
     args = parse_args()
     if not INDEX_HTML.exists():
@@ -51,7 +49,7 @@ def main() -> None:
         raise FileNotFoundError(f"Icon not found: {ICON_FILE}")
 
     api = BackendApi()
-    html = patch_index_html(INDEX_HTML.read_text(encoding="utf-8"))
+    html = INDEX_HTML.read_text(encoding="utf-8")
     window = webview.create_window(
         title=CONFIG.title,
         html=html,
