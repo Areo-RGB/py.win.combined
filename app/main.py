@@ -9,7 +9,7 @@ import webview
 from app.api import BackendApi
 from app.core.config import CONFIG
 from app.core.paths import ICON_FILE, INDEX_HTML, ensure_runtime_dirs
-from app.py_controller_integration import install_py_controller_integration, patch_index_html
+from app.projects_integration import install_py_controller_integration, patch_index_html
 
 
 APP_USER_MODEL_ID = "AreoRGB.WindowsWebViewBackendScaffold"
